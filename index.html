@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>我的 QQ 餐厅 (复刻版)</title>
+    <style>
+        body { margin: 0; padding: 0; background: #2c3e50; overflow: hidden; touch-action: none; font-family: 'Arial', sans-serif; }
+        canvas { display: block; width: 100%; height: 100%; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-size: 24px; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        /* Bottom Menu */
+        .bottom-menu {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 15px;
+            background: rgba(0,0,0,0.6);
+            padding: 10px 20px;
+            border-radius: 50px;
+            pointer-events: auto;
+        }
+        
+        .menu-btn {
+            width: 60px;
+            height: 60px;
+            background: #f1c40f;
+            border: 3px solid #f39c12;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 24px;
+            cursor: pointer;
+            transition: transform 0.1s;
+            box-shadow: 0 4px 0 #d35400;
+        }
+        
+        .menu-btn:active { transform: translateY(4px); box-shadow: none; }
+        
+        /* Stats */
+        .stats-bar {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.5);
+            padding: 10px 20px;
+            border-radius: 20px;
+            color: white;
+            font-weight: bold;
+            display: flex;
+            gap: 20px;
+            pointer-events: auto;
+        }
+        
+        .stat-item { display: flex; align-items: center; gap: 5px; }
+        
+        /* Shop Modal */
+        .modal {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            display: none;
+            pointer-events: auto;
+            width: 80%;
+            max-width: 400px;
+            z-index: 100;
+        }
+        
+        .modal h2 { margin-top: 0; color: #333; }
+        
+        .shop-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 10px;
+            margin-top: 15px;
+        }
+        
+        .shop-item {
+            border: 2px solid #ddd;
+            border-radius: 10px;
+            padding: 10px;
+            text-align: center;
+            cursor: pointer;
+        }
+        
+        .shop-item:hover { border-color: #f39c12; background: #fff5e6; }
+        
+        .close-btn {
+            position: absolute;
+            top: 10px; right: 10px;
+            background: #e74c3c;
+            color: white;
+            border: none;
+            width: 30px; height: 30px;
+            border-radius: 50%;
+            cursor: pointer;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+    <div id="loading">加载中... 0%</div>
+    
+    <div id="ui-layer">
+        <div class="stats-bar">
+            <div class="stat-item">💰 <span id="money">1000</span></div>
+            <div class="stat-item">⭐ <span id="level">Lv.1</span></div>
+            <div class="stat-item">👥 <span id="customers">0/10</span></div>
+        </div>
+        
+        <div class="bottom-menu">
+            <div class="menu-btn" onclick="game.scene.keys.MainScene.toggleShop()" title="装修">🏠</div>
+            <div class="menu-btn" onclick="game.scene.keys.MainScene.hireStaff()" title="雇员">👨‍🍳</div>
+            <div class="menu-btn" onclick="game.scene.keys.MainScene.toggleMusic()" title="音乐">🎵</div>
+        </div>
+        
+        <!-- Shop Modal -->
+        <div id="shop-modal" class="modal">
+            <button class="close-btn" onclick="document.getElementById('shop-modal').style.display='none'">×</button>
+            <h2>家具商店</h2>
+            <div class="shop-grid">
+                <div class="shop-item" onclick="game.scene.keys.MainScene.buyItem('table')">
+                    <div style="font-size:30px">🪑</div>
+                    <div>普通餐桌</div>
+                    <div style="color:#f39c12;font-weight:bold">$100</div>
+                </div>
+                <div class="shop-item" onclick="game.scene.keys.MainScene.buyItem('stove')">
+                    <div style="font-size:30px">🔥</div>
+                    <div>简易灶台</div>
+                    <div style="color:#f39c12;font-weight:bold">$300</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Game Config
+        const TILE_WIDTH = 64;
+        const TILE_HEIGHT = 32; // Isometric
+        const GRID_SIZE = 10;
+        
+        class MainScene extends Phaser.Scene {
+            constructor() {
+                super({ key: 'MainScene' });
+                this.money = 1000;
+                this.grid = []; // 10x10 grid: null or {type, sprite}
+                this.customers = [];
+                this.waiters = [];
+                this.chefs = [];
+                this.isMusicOn = false;
+                this.bgm = null;
+            }
+
+            preload() {
+                // Load generated assets
+                this.load.image('tile', 'assets/tile.png');
+                this.load.image('chef', 'assets/chef.png');
+                this.load.image('waiter', 'assets/waiter.png');
+                this.load.image('customer', 'assets/customer.png');
+                this.load.image('table', 'assets/table.png');
+                this.load.image('stove', 'assets/stove.png');
+                this.load.image('food', 'assets/food.png');
+                
+                // Load sounds
+                this.load.audio('money', 'assets/money.wav');
+                this.load.audio('place', 'assets/place.wav');
+                this.load.audio('cook', 'assets/cook.wav');
+                this.load.audio('bgm', 'assets/bgm.wav');
+            }
+
+            create() {
+                document.getElementById('loading').style.display = 'none';
+                
+                // Audio
+                this.sound.pauseOnBlur = false;
+                
+                // Initialize Grid Data
+                for(let x=0; x<GRID_SIZE; x++) {
+                    this.grid[x] = [];
+                    for(let y=0; y<GRID_SIZE; y++) {
+                        this.grid[x][y] = null;
+                    }
+                }
+
+                // Create Isometric Map (Floor)
+                this.floorGroup = this.add.group();
+                this.objectsGroup = this.add.group(); // Y-sort layer
+                
+                const centerX = this.scale.width / 2;
+                const centerY = 200; // Offset from top
+
+                for (let x = 0; x < GRID_SIZE; x++) {
+                    for (let y = 0; y < GRID_SIZE; y++) {
+                        const isoX = (x - y) * (TILE_WIDTH / 2) + centerX;
+                        const isoY = (x + y) * (TILE_HEIGHT / 2) + centerY;
+                        
+                        const tile = this.add.image(isoX, isoY, 'tile');
+                        tile.setOrigin(0.5, 0);
+                        tile.setInteractive();
+                        tile.gridX = x;
+                        tile.gridY = y;
+                        
+                        // Click to place item (if selected)
+                        tile.on('pointerdown', () => {
+                            this.handleTileClick(x, y);
+                        });
+                        
+                        this.floorGroup.add(tile);
+                    }
+                }
+
+                // Camera Controls (Simple Pan/Zoom)
+                this.input.on('pointermove', (pointer) => {
+                    if (pointer.isDown) {
+                        this.cameras.main.scrollX -= (pointer.x - pointer.prevPosition.x) / this.cameras.main.zoom;
+                        this.cameras.main.scrollY -= (pointer.y - pointer.prevPosition.y) / this.cameras.main.zoom;
+                    }
+                });
+                
+                this.input.on('wheel', (pointer, gameObjects, deltaX, deltaY, deltaZ) => {
+                    const newZoom = this.cameras.main.zoom - deltaY * 0.001;
+                    this.cameras.main.setZoom(Phaser.Math.Clamp(newZoom, 0.5, 2));
+                });
+
+                // Initial Staff
+                this.hireStaff('chef', 2, 2);
+                this.hireStaff('waiter', 5, 5);
+                
+                // Initial Furniture (Debug)
+                this.placeItem(3, 3, 'table');
+                this.placeItem(6, 6, 'stove');
+
+                // Game Loop Timer (Customer Spawner)
+                this.time.addEvent({
+                    delay: 3000,
+                    callback: this.spawnCustomer,
+                    callbackScope: this,
+                    loop: true
+                });
+
+                // Update UI
+                this.updateUI();
+                
+                // Audio
+                // We'll init audio on first interaction
+                this.sound.pauseOnBlur = false;
+            }
+
+            update(time, delta) {
+                // Depth Sorting (Y-sort) for 2.5D effect
+                this.objectsGroup.children.each(obj => {
+                    obj.setDepth(obj.y + obj.height/2); // Basic pivot sorting
+                });
+            }
+
+            // --- Logic ---
+
+            isoToScreen(x, y) {
+                const centerX = this.scale.width / 2;
+                const centerY = 200;
+                return {
+                    x: (x - y) * (TILE_WIDTH / 2) + centerX,
+                    y: (x + y) * (TILE_HEIGHT / 2) + centerY
+                };
+            }
+
+            placeItem(x, y, type) {
+                if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) return false;
+                if (this.grid[x][y]) return false; // Occupied
+
+                const pos = this.isoToScreen(x, y);
+                // Adjust sprite origin based on type
+                let sprite;
+                
+                if(type === 'table') {
+                    sprite = this.add.image(pos.x, pos.y - 20, 'table'); // Lift up slightly
+                } else if(type === 'stove') {
+                    sprite = this.add.image(pos.x, pos.y - 30, 'stove');
+                }
+
+                sprite.setOrigin(0.5, 1); // Bottom center anchor
+                this.objectsGroup.add(sprite);
+                
+                this.grid[x][y] = { type: type, sprite: sprite };
+                
+                // Play sound
+                this.playSound('place');
+                return true;
+            }
+
+            hireStaff(role, startX, startY) {
+                const pos = this.isoToScreen(startX, startY);
+                const sprite = this.add.image(pos.x, pos.y, role);
+                sprite.setOrigin(0.5, 1);
+                this.objectsGroup.add(sprite);
+                
+                const staff = {
+                    role: role,
+                    sprite: sprite,
+                    gridX: startX,
+                    gridY: startY,
+                    state: 'idle', // idle, moving, cooking, serving
+                    target: null
+                };
+
+                if(role === 'chef') this.chefs.push(staff);
+                else this.waiters.push(staff);
+                
+                // Simple AI Loop
+                this.time.addEvent({
+                    delay: 1000,
+                    callback: () => this.updateStaffAI(staff),
+                    loop: true
+                });
+            }
+
+            spawnCustomer() {
+                if(this.customers.length >= 10) return; // Max capacity
+                
+                // Find empty table
+                let emptyTable = null;
+                for(let x=0; x<GRID_SIZE; x++) {
+                    for(let y=0; y<GRID_SIZE; y++) {
+                        if(this.grid[x][y] && this.grid[x][y].type === 'table' && !this.grid[x][y].occupied) {
+                            emptyTable = {x, y, obj: this.grid[x][y]};
+                            break;
+                        }
+                    }
+                    if(emptyTable) break;
+                }
+
+                if(!emptyTable) return; // No seats
+
+                // Spawn at entrance (0,0)
+                const startPos = this.isoToScreen(0, 0);
+                const sprite = this.add.image(startPos.x, startPos.y, 'customer');
+                sprite.setOrigin(0.5, 1);
+                this.objectsGroup.add(sprite);
+
+                const customer = {
+                    sprite: sprite,
+                    state: 'walking',
+                    table: emptyTable
+                };
+                
+                this.customers.push(customer);
+                emptyTable.obj.occupied = true; // Reserve seat
+
+                // Move to table
+                const targetPos = this.isoToScreen(emptyTable.x, emptyTable.y);
+                this.tweens.add({
+                    targets: sprite,
+                    x: targetPos.x,
+                    y: targetPos.y,
+                    duration: 2000,
+                    onComplete: () => {
+                        customer.state = 'waiting';
+                        this.requestFood(customer);
+                    }
+                });
+            }
+
+            requestFood(customer) {
+                // Find idle waiter
+                // Ideally this goes into a queue, simplifying for now:
+                // Just pretend food appears after 5s
+                
+                this.time.delayedCall(5000, () => {
+                    // Food served!
+                    const tablePos = this.isoToScreen(customer.table.x, customer.table.y);
+                    const foodSprite = this.add.image(tablePos.x, tablePos.y - 40, 'food');
+                    this.objectsGroup.add(foodSprite);
+                    
+                    this.playSound('cook');
+
+                    // Eating time
+                    this.time.delayedCall(3000, () => {
+                        // Finished
+                        foodSprite.destroy();
+                        this.finishEating(customer);
+                    });
+                });
+            }
+
+            finishEating(customer) {
+                // Pay money
+                this.money += 50;
+                this.updateUI();
+                this.playSound('money');
+                
+                // Leave
+                const exitPos = this.isoToScreen(0, 0);
+                this.tweens.add({
+                    targets: customer.sprite,
+                    x: exitPos.x,
+                    y: exitPos.y,
+                    duration: 2000,
+                    onComplete: () => {
+                        customer.sprite.destroy();
+                        customer.table.obj.occupied = false;
+                        this.customers = this.customers.filter(c => c !== customer);
+                    }
+                });
+            }
+            
+            updateStaffAI(staff) {
+                // Very basic random movement for idle staff to look alive
+                if(staff.state === 'idle') {
+                    const dx = Phaser.Math.Between(-1, 1);
+                    const dy = Phaser.Math.Between(-1, 1);
+                    const newX = Phaser.Math.Clamp(staff.gridX + dx, 0, GRID_SIZE-1);
+                    const newY = Phaser.Math.Clamp(staff.gridY + dy, 0, GRID_SIZE-1);
+                    
+                    const targetPos = this.isoToScreen(newX, newY);
+                    
+                    this.tweens.add({
+                        targets: staff.sprite,
+                        x: targetPos.x,
+                        y: targetPos.y,
+                        duration: 1000
+                    });
+                    
+                    staff.gridX = newX;
+                    staff.gridY = newY;
+                }
+            }
+
+            // --- UI & Interaction ---
+
+            toggleShop() {
+                const modal = document.getElementById('shop-modal');
+                modal.style.display = modal.style.display === 'block' ? 'none' : 'block';
+            }
+
+            buyItem(type) {
+                const cost = type === 'table' ? 100 : 300;
+                if(this.money >= cost) {
+                    this.selectedItem = type;
+                    document.getElementById('shop-modal').style.display = 'none';
+                    alert(`请点击地面放置 ${type === 'table' ? '餐桌' : '灶台'}`);
+                } else {
+                    alert('金币不足!');
+                }
+            }
+            
+            handleTileClick(x, y) {
+                if(this.selectedItem) {
+                    const cost = this.selectedItem === 'table' ? 100 : 300;
+                    if(this.placeItem(x, y, this.selectedItem)) {
+                        this.money -= cost;
+                        this.updateUI();
+                        this.selectedItem = null; // Clear selection
+                    } else {
+                        alert('这里不能放!');
+                    }
+                }
+            }
+
+            updateUI() {
+                document.getElementById('money').innerText = this.money;
+                document.getElementById('customers').innerText = `${this.customers.length}/10`;
+            }
+            
+            playSound(key) {
+                try {
+                    this.sound.play(key);
+                } catch(e) {
+                    console.error("Audio error:", e);
+                }
+            }
+
+            toggleMusic() {
+                this.isMusicOn = !this.isMusicOn;
+                
+                if(this.isMusicOn) {
+                    if(!this.bgm || !this.bgm.isPlaying) {
+                        this.bgm = this.sound.add('bgm', { loop: true, volume: 0.5 });
+                        this.bgm.play();
+                    }
+                } else {
+                    if(this.bgm) {
+                        this.bgm.stop();
+                    }
+                }
+            }
+        }
+
+        const config = {
+            type: Phaser.AUTO,
+            width: window.innerWidth,
+            height: window.innerHeight,
+            backgroundColor: '#2c3e50',
+            parent: document.body,
+            scene: [MainScene],
+            scale: {
+                mode: Phaser.Scale.RESIZE,
+                autoCenter: Phaser.Scale.CENTER_BOTH
+            }
+        };
+
+        const game = new Phaser.Game(config);
+    </script>
+</body>
+</html>
